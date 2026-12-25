@@ -3,6 +3,7 @@
 /// Example:
 /// ```gleam
 /// import gleam/httpc
+/// import gleam/io
 /// import gloq
 /// import gloq/response
 ///
@@ -21,43 +22,30 @@
 ///   Error(_) -> io.println("Request failed")
 /// }
 /// ```
-
 import gleam/dynamic/decode
 import gleam/json
 import gleam/list
-import gleam/option.{type Option}
+import gleam/option.{type Option, None}
+import gloq/tools.{type ToolCall}
 
 /// Token usage statistics returned with every completion.
 pub type Usage {
-  Usage(
-    prompt_tokens: Int,
-    completion_tokens: Int,
-    total_tokens: Int,
-  )
+  Usage(prompt_tokens: Int, completion_tokens: Int, total_tokens: Int)
 }
 
 /// The assistant message returned in a completion choice.
 pub type ResponseMessage {
-  ResponseMessage(role: String, content: String)
+  ResponseMessage(role: String, content: String, tool_calls: List(ToolCall))
 }
 
 /// A single completion choice. Most requests return exactly one choice.
 pub type Choice {
-  Choice(
-    index: Int,
-    message: ResponseMessage,
-    finish_reason: Option(String),
-  )
+  Choice(index: Int, message: ResponseMessage, finish_reason: Option(String))
 }
 
 /// A full chat completion response from the GroqCloud API.
 pub type ChatCompletion {
-  ChatCompletion(
-    id: String,
-    model: String,
-    choices: List(Choice),
-    usage: Usage,
-  )
+  ChatCompletion(id: String, model: String, choices: List(Choice), usage: Usage)
 }
 
 /// An error response from the GroqCloud API.
@@ -78,8 +66,27 @@ fn usage_decoder() -> decode.Decoder(Usage) {
 
 fn response_message_decoder() -> decode.Decoder(ResponseMessage) {
   use role <- decode.field("role", decode.string)
-  use content <- decode.field("content", decode.string)
-  decode.success(ResponseMessage(role: role, content: content))
+  use content <- decode.optional_field(
+    "content",
+    None,
+    decode.optional(decode.string),
+  )
+  use tool_calls <- decode.optional_field(
+    "tool_calls",
+    None,
+    decode.optional(decode.list(tools.call_decoder())),
+  )
+  let tool_calls = option.unwrap(tool_calls, [])
+  let message =
+    ResponseMessage(
+      role: role,
+      content: option.unwrap(content, ""),
+      tool_calls: tool_calls,
+    )
+  case content, tool_calls {
+    None, [] -> decode.failure(message, "text content or function calls")
+    _, _ -> decode.success(message)
+  }
 }
 
 fn choice_decoder() -> decode.Decoder(Choice) {
@@ -112,7 +119,11 @@ fn chat_completion_decoder() -> decode.Decoder(ChatCompletion) {
 fn api_error_decoder() -> decode.Decoder(ApiError) {
   use message <- decode.field("message", decode.string)
   use error_type <- decode.field("type", decode.string)
-  use code <- decode.field("code", decode.optional(decode.string))
+  use code <- decode.optional_field(
+    "code",
+    None,
+    decode.optional(decode.string),
+  )
   decode.success(ApiError(message: message, error_type: error_type, code: code))
 }
 
@@ -145,4 +156,12 @@ pub fn content(completion: ChatCompletion) -> String {
 /// Extract text content from all choices in a completion.
 pub fn all_contents(completion: ChatCompletion) -> List(String) {
   list.map(completion.choices, fn(c) { c.message.content })
+}
+
+/// Returns function calls from the first choice, or an empty list.
+pub fn tool_calls(completion: ChatCompletion) -> List(ToolCall) {
+  case completion.choices {
+    [] -> []
+    [choice, ..] -> choice.message.tool_calls
+  }
 }

@@ -1,10 +1,10 @@
 name = "gloq"
-version = "2.0.0"
+version = "3.0.0"
 
-description = "Gleam API Wrapper to Interface with the GroqCloud API"
+description = "Typed Groq chat completions, function calling, structured outputs, and remote MCP through the Responses API"
 licences = ["Apache-2.0"]
 repository = { type = "github", user = "AryaanSheth", repo = "gloq" }
-gleam = ">= 1.5.0"
+gleam = ">= 1.16.0"
 links = [{ title = "GroqCloud Console", href = "https://console.groq.com" }]
 
 [dependencies]

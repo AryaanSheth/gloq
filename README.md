@@ -4,199 +4,228 @@
 [![Hex Docs](https://img.shields.io/badge/hex-docs-ffaff3)](https://hexdocs.pm/gloq/)
 [![test](https://github.com/AryaanSheth/gloq/actions/workflows/test.yml/badge.svg)](https://github.com/AryaanSheth/gloq/actions/workflows/test.yml)
 
-A Gleam library for the [GroqCloud](https://console.groq.com) inference API.
-Build type-safe chat completion requests using a fluent builder, then send
-them with any HTTP client you choose.
+A Gleam library for [GroqCloud](https://console.groq.com/docs). Build chat
+completion and Responses API requests, then send them with your HTTP client.
+Supports function calling, JSON Schema output, and remote MCP through Groq.
+
+Requires Gleam 1.16 or newer. Erlang requires OTP 27 or newer for `gleam_json`.
+Builders and decoders also run on JavaScript. Only the legacy `gloq.send`
+function requires Erlang.
 
 ```sh
 gleam add gloq
 ```
 
-After adding, run `gleam deps download` if prompted.
+## Send a chat request
 
----
-
-## Quick start
+This Erlang example uses the included Hackney bindings. Supply your key from
+your application's configuration.
 
 ```gleam
-import gleam/httpc
+import gleam/hackney
 import gleam/io
 import gloq
 import gloq/response
 
-pub fn main() {
-  let assert Ok(res) =
+@target(erlang)
+pub fn chat(api_key: String) {
+  let req =
     gloq.default_groq_request()
-    |> gloq.with_key("YOUR_API_KEY")
-    |> gloq.with_context("What is the capital of France?")
+    |> gloq.with_key(api_key)
+    |> gloq.with_context("What is Gleam?")
+    |> gloq.with_max_completion_tokens(256)
     |> gloq.build()
-    |> httpc.send()
 
-  let assert Ok(completion) = response.decode(res.body)
-  io.println(response.content(completion))
+  let assert Ok(res) = hackney.send(req)
+  case res.status {
+    200 -> {
+      let assert Ok(completion) = response.decode(res.body)
+      io.println(response.content(completion))
+    }
+    _ -> {
+      let assert Ok(error) = response.decode_error(res.body)
+      io.println(error.message)
+    }
+  }
 }
 ```
 
----
+On JavaScript, pass the same `Request(String)` to a compatible HTTP client.
+Check the HTTP status before decoding successful responses. The library does
+not retry requests or execute tools.
 
-## Choosing a model
-
-Import constants from `gloq/models` instead of using raw strings:
+## Build a conversation
 
 ```gleam
 import gloq
 import gloq/models
 
-gloq.default_groq_request()
-|> gloq.with_key(api_key)
-|> gloq.with_model(models.llama_3_3_70b_versatile)
-|> gloq.with_context("Explain monads in one sentence.")
-|> gloq.build()
-```
-
-Available model constants (see [`gloq/models`](src/gloq/models.gleam) for the full list):
-
-| Constant | Model ID |
-|---|---|
-| `models.llama_3_3_70b_versatile` | `llama-3.3-70b-versatile` |
-| `models.llama_3_1_8b_instant` | `llama-3.1-8b-instant` *(default)* |
-| `models.llama_3_1_70b_versatile` | `llama-3.1-70b-versatile` |
-| `models.mixtral_8x7b_32768` | `mixtral-8x7b-32768` |
-| `models.gemma2_9b_it` | `gemma2-9b-it` |
-| `models.deepseek_r1_distill_llama_70b` | `deepseek-r1-distill-llama-70b` |
-
----
-
-## Multi-turn conversations
-
-Use `add_user_message`, `add_assistant_message`, and `with_system_prompt` to
-build a full conversation thread:
-
-```gleam
-gloq.default_groq_request()
-|> gloq.with_key(api_key)
-|> gloq.with_model(models.llama_3_3_70b_versatile)
-|> gloq.with_system_prompt("You are a terse assistant. Reply in one sentence.")
-|> gloq.add_user_message("What is Gleam?")
-|> gloq.add_assistant_message("Gleam is a type-safe language that runs on the Erlang VM.")
-|> gloq.add_user_message("What is its mascot?")
-|> gloq.build()
-```
-
----
-
-## Structured JSON output
-
-Pass `"json_object"` to `with_response_format` and instruct the model to
-return JSON in the system prompt:
-
-```gleam
-gloq.default_groq_request()
-|> gloq.with_key(api_key)
-|> gloq.with_system_prompt("Respond only with valid JSON.")
-|> gloq.with_context("Give me a person with a name and age.")
-|> gloq.with_response_format("json_object")
-|> gloq.build()
-```
-
----
-
-## Decoding responses
-
-`gloq/response` provides types and a decoder for the API response:
-
-```gleam
-import gloq/response
-
-case response.decode(res.body) {
-  Ok(completion) -> {
-    io.println(response.content(completion))
-    // completion.usage.total_tokens
-    // completion.model
-    // response.all_contents(completion)
-  }
-  Error(_) ->
-    // Try decoding an API error instead
-    case response.decode_error(res.body) {
-      Ok(err) -> io.println(err.message)
-      Error(_) -> io.println("Unknown error")
-    }
+pub fn conversation(api_key: String) {
+  gloq.default_groq_request()
+  |> gloq.with_key(api_key)
+  |> gloq.with_model(models.llama_3_3_70b_versatile)
+  |> gloq.with_system_prompt("Reply in one sentence.")
+  |> gloq.add_user_message("What is Gleam?")
+  |> gloq.add_assistant_message("A typed language for Erlang and JavaScript.")
+  |> gloq.add_user_message("What is its mascot?")
+  |> gloq.build()
 }
 ```
 
----
+When `messages` is nonempty, it replaces the single-turn `user` and `context`
+fields. A configured system prompt is prepended to either form.
 
-## All builder options
+## Call a local function
 
-| Function | Type | Default | Description |
-|---|---|---|---|
-| `with_key` | `String` | `""` | GroqCloud API key |
-| `with_model` | `String` | `"llama-3.1-8b-instant"` | Model to use |
-| `with_context` | `String` | `""` | Single-turn prompt |
-| `with_user` | `String` | `"user"` | Role label for single-turn message |
-| `with_system_prompt` | `String` | — | System message prepended to every request |
-| `add_user_message` | `String` | — | Append a user turn |
-| `add_assistant_message` | `String` | — | Append an assistant turn |
-| `with_messages` | `List(Message)` | `[]` | Replace the full message list |
-| `with_temperature` | `Float` | `1.0` | 0–2, higher = more random |
-| `with_top_p` | `Float` | `1.0` | Nucleus sampling threshold |
-| `with_max_tokens` | `Int` | *(model default)* | Max tokens to generate |
-| `with_frequency_penalty` | `Float` | `0.0` | -2.0–2.0, penalises repetition |
-| `with_presence_penalty` | `Float` | `0.0` | -2.0–2.0, encourages new topics |
-| `with_seed` | `Int` | — | Enables deterministic sampling |
-| `with_stop` | `String` | — | Stop sequence |
-| `with_stream` | `Bool` | `False` | Enable SSE streaming |
-| `with_n` | `Int` | `1` | Number of completions (only 1 supported) |
-| `with_logprobs` | `Bool` | — | Return token log probabilities |
-| `with_parallel_tool_calls` | `Bool` | `True` | Allow parallel tool calls |
-| `with_response_format` | `String` | — | `"json_object"` for structured output |
-
----
-
-## Model listing
+Define functions with JSON Schema parameters. Decode the response, validate
+the arguments, execute the function in your application, and send its result
+with the original call ID.
 
 ```gleam
-import gleam/httpc
+import gleam/json
+import gleam/option.{None}
 import gloq
+import gloq/models
+import gloq/response
+import gloq/tools
 
-// List all available models
-let req = gloq.list_models(api_key)
+pub fn weather_request(api_key: String) {
+  let weather = tools.FunctionTool(
+    name: "weather",
+    description: "Get the current local weather",
+    parameters: json.object([
+      #("type", json.string("object")),
+      #("properties", json.object([])),
+      #("required", json.array([], json.string)),
+      #("additionalProperties", json.bool(False)),
+    ]),
+    strict: True,
+  )
 
-// Get a specific model's details
-let req = gloq.get_model(api_key, "llama-3.1-8b-instant")
+  gloq.default_groq_request()
+  |> gloq.with_key(api_key)
+  |> gloq.with_model(models.gpt_oss_20b)
+  |> gloq.add_user_message("What is the local weather?")
+  |> gloq.with_tools([weather])
+  |> gloq.with_tool_choice(tools.Required)
+}
+
+pub fn weather_result(builder: gloq.GroqRequestBuilder, body: String) {
+  let assert Ok(completion) = response.decode(body)
+  let calls = response.tool_calls(completion)
+  let assert [call] = calls
+  builder
+  |> gloq.add_tool_calls(None, calls)
+  |> gloq.add_tool_result(call.id, "Sunny, 20 C")
+  |> gloq.with_tool_choice(tools.Auto)
+  |> gloq.build()
+}
 ```
 
----
+Tool arguments remain JSON strings. The library never executes model-supplied
+function names. Preserve all calls and append one result for each ID when
+parallel calling is enabled. Tool-only assistant messages may have null or
+omitted content. `response.content` exposes that content as an empty string.
 
-## Migration from v1.x
+## Request structured output
 
-### Changed defaults
-- Default model changed from `"llama3-8b-8192"` to `"llama-3.1-8b-instant"`.
-  Set the model explicitly if you need the old default.
+Use `with_json_schema(builder, name, schema, strict)` on a model that supports
+[structured outputs](https://console.groq.com/docs/structured-outputs). Schemas
+are `gleam/json.Json` values. Strict schemas require every property to be
+required and `additionalProperties` to be false.
 
-### `new_groq_request` behaviour
-- `new_groq_request()` now returns `None` for all optional fields instead of
-  inheriting defaults. If you relied on `new_groq_request()` giving you
-  temperature `1.0` etc., switch to `default_groq_request()`.
+`with_response_format("json_object")` remains available for JSON object mode.
+In that mode, instruct the model to return JSON. The most recent format setter
+replaces the previous format. Check Groq's model restrictions before combining
+structured output, tools, and streaming.
 
-### JSON body fix
-- Optional fields that are `None` are no longer serialised. Previously `seed: None`
-  would send `"seed": 0` to the API; now it is omitted entirely.
+## Use the Responses API and remote MCP
 
-### New fields on `GroqRequestBuilder`
-- Three new fields were added: `system_prompt`, `messages`, `response_format`.
-  If you construct `GroqRequestBuilder(...)` directly (rather than using the
-  builder functions) you must add these fields. Recommended: use
-  `default_groq_request()` or `new_groq_request()` as a base.
+Groq's [Responses API](https://console.groq.com/docs/responses-api) and
+[remote MCP](https://console.groq.com/docs/tool-use/remote-mcp) are beta APIs.
+Responses tools use a different format from chat tools. The `gloq/responses`
+module encodes that format separately.
 
-### Removed dependencies
-- `dot_env`, `dotenv`, and `gleam_httpc` were removed from the package
-  dependencies (they were never used). Run `gleam deps download` after updating.
+```gleam
+import gleam/option.{Some}
+import gloq/models
+import gloq/responses
 
-### `send` is still present but deprecated
-- `send/1` still works but remains deprecated. Use `build/1` with your own
-  HTTP client.
+pub fn search_docs(api_key: String) {
+  let server = responses.McpServer(
+    label: "docs",
+    url: "https://your-trusted-server.example/mcp",
+    headers: [],
+    allowed_tools: Some(["search"]),
+    approval: responses.Always,
+  )
 
----
+  responses.new(api_key, models.gpt_oss_20b, "Find the installation guide")
+  |> responses.with_instructions("Use the documentation server.")
+  |> responses.with_tools([responses.Mcp(server)])
+  |> responses.with_max_output_tokens(1024)
+  |> responses.build()
+}
+```
 
-Further documentation at <https://hexdocs.pm/gloq>.
+After sending the request, call `responses.decode(res.body)`. Check its `status`
+and read `responses.output_text(decoded)` for assistant text. Every output item
+retains its `kind` and full `data` as `gleam/dynamic.Dynamic`. Decode `data` with
+`gleam/dynamic/decode` to handle function calls, MCP results, approval requests,
+or future output types. Malformed known text messages fail decoding.
+
+`Always` requests approval events. Your application must handle these events
+before continuing. `Never` permits Groq to execute the allowed tools without an
+approval event. `allowed_tools: None` permits every server tool; `Some([])`
+permits none. Connect only to trusted servers because they can receive your
+request context. Pass server credentials in `headers`.
+
+Requests are non-streaming and stateless. Use `responses.with_input` with a JSON
+array to supply conversation history, prior output items, function results,
+or `mcp_approval_response` items. Retain their IDs. The module configures Groq's
+hosted MCP client; it does not implement a standalone MCP transport or A2A.
+
+## Reference
+
+See [HexDocs](https://hexdocs.pm/gloq/) for all builder functions and types.
+
+| Function | Purpose |
+|---|---|
+| `default_groq_request` | Chat builder with the `llama-3.1-8b-instant` model |
+| `new_groq_request` | Chat builder with optional fields omitted |
+| `with_model` | Any Groq model ID, including newly released models |
+| `with_max_completion_tokens` | Output limit including reasoning tokens |
+| `with_max_tokens` | Alias that emits `max_completion_tokens` |
+| `with_reasoning_effort` | Model-specific effort string |
+| `with_tools` | Function definitions for chat |
+| `with_tool_choice` | `Auto`, `NoTools`, `Required`, or `NamedFunction` |
+| `with_json_schema` | Named JSON Schema output |
+| `with_stream` | Request SSE from chat; your HTTP client must parse events |
+| `list_models` | Request the live model catalog |
+| `get_model` | Request details for a model ID |
+
+Current production model constants include `llama_3_1_8b_instant`,
+`llama_3_3_70b_versatile`, `gpt_oss_20b`, and `gpt_oss_120b`. Historical constants
+remain for source compatibility and do not imply that a model is available.
+Use the [live model catalog](https://console.groq.com/docs/models) or
+`gloq.list_models(api_key)` to check availability.
+
+## Upgrade and verify
+
+See [CHANGELOG.md](CHANGELOG.md) for the breaking type changes in 3.0.0.
+
+```sh
+gleam deps download
+gleam test
+gleam test --target javascript
+gleam format --check src test
+gleam docs build
+gleam export hex-tarball
+```
+
+On PowerShell, `./scripts/check-release.ps1` runs these release checks.
+Use `-Gleam path/to/gleam.exe` to select a compiler.
+Use `-Target javascript` to check README examples, tests, and docs on JavaScript
+without Erlang or Hex tarball export. Use `-Target erlang` for Erlang checks and
+Hex tarball export. The default `-Target all` checks both targets and exports
+the tarball. Full release verification requires OTP 27 or newer.

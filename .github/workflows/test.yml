@@ -2,20 +2,25 @@ name: test
 
 on:
   push:
-    branches:
-      - main
   pull_request:
 
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        gleam: ["1.16.0", "1.19.2"]
     steps:
       - uses: actions/checkout@v4
       - uses: erlef/setup-beam@v1
         with:
           otp-version: "27.2"
-          gleam-version: "1.16.0"
+          gleam-version: ${{ matrix.gleam }}
           rebar3-version: "3"
       - run: gleam deps download
-      - run: gleam test
-      - run: gleam format --check src test
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Verify release on both targets
+        shell: pwsh
+        run: ./scripts/check-release.ps1

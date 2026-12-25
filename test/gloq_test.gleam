@@ -1,9 +1,9 @@
-import gleeunit
-import gleeunit/should
 import gleam/http
 import gleam/http/request
 import gleam/option.{None, Some}
 import gleam/string
+import gleeunit
+import gleeunit/should
 import gloq
 
 pub fn main() {
@@ -165,7 +165,8 @@ pub fn add_user_message_test() {
   let builder =
     gloq.new_groq_request()
     |> gloq.add_user_message("Hello!")
-  builder.messages |> should.equal([gloq.Message(role: "user", content: "Hello!")])
+  builder.messages
+  |> should.equal([gloq.Message(role: "user", content: "Hello!")])
 }
 
 pub fn add_assistant_message_test() {

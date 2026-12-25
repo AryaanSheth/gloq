@@ -1,13 +1,17 @@
+@target(erlang)
 import gleam/hackney
 import gleam/http
 import gleam/http/request.{type Request}
 import gleam/json.{type Json}
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gloq/tools.{type FunctionTool, type ToolCall, type ToolChoice}
 
 /// A single message in a conversation, used for multi-turn requests.
 pub type Message {
   Message(role: String, content: String)
+  AssistantToolCalls(content: Option(String), tool_calls: List(ToolCall))
+  ToolResult(tool_call_id: String, content: String)
 }
 
 /// Builder for a GroqCloud chat completion request.
@@ -35,6 +39,10 @@ pub type GroqRequestBuilder {
     system_prompt: Option(String),
     messages: List(Message),
     response_format: Option(String),
+    response_schema: Option(Json),
+    tools: List(FunctionTool),
+    tool_choice: Option(ToolChoice),
+    reasoning_effort: Option(String),
   )
 }
 
@@ -60,6 +68,10 @@ pub fn default_groq_request() -> GroqRequestBuilder {
     system_prompt: None,
     messages: [],
     response_format: None,
+    response_schema: None,
+    tools: [],
+    tool_choice: None,
+    reasoning_effort: None,
   )
 }
 
@@ -85,11 +97,18 @@ pub fn new_groq_request() -> GroqRequestBuilder {
     system_prompt: None,
     messages: [],
     response_format: None,
+    response_schema: None,
+    tools: [],
+    tool_choice: None,
+    reasoning_effort: None,
   )
 }
 
 /// Sets the GroqCloud API key.
-pub fn with_key(builder: GroqRequestBuilder, key: String) -> GroqRequestBuilder {
+pub fn with_key(
+  builder: GroqRequestBuilder,
+  key: String,
+) -> GroqRequestBuilder {
   GroqRequestBuilder(..builder, key: key)
 }
 
@@ -144,7 +163,9 @@ pub fn add_message(
 ) -> GroqRequestBuilder {
   GroqRequestBuilder(
     ..builder,
-    messages: list.append(builder.messages, [Message(role: role, content: content)]),
+    messages: list.append(builder.messages, [
+      Message(role: role, content: content),
+    ]),
   )
 }
 
@@ -190,6 +211,90 @@ pub fn with_max_tokens(
   GroqRequestBuilder(..builder, max_tokens: Some(max_tokens))
 }
 
+/// Sets the current API token limit, including any reasoning tokens.
+/// `with_max_tokens/2` is an alias that emits the same wire field.
+pub fn with_max_completion_tokens(
+  builder: GroqRequestBuilder,
+  max_tokens: Int,
+) -> GroqRequestBuilder {
+  with_max_tokens(builder, max_tokens)
+}
+
+/// Replaces the local function definitions available to the model.
+pub fn with_tools(
+  builder: GroqRequestBuilder,
+  tools: List(FunctionTool),
+) -> GroqRequestBuilder {
+  GroqRequestBuilder(..builder, tools: tools)
+}
+
+/// Selects automatic, disabled, required, or named function calling.
+pub fn with_tool_choice(
+  builder: GroqRequestBuilder,
+  choice: ToolChoice,
+) -> GroqRequestBuilder {
+  GroqRequestBuilder(..builder, tool_choice: Some(choice))
+}
+
+/// Appends the assistant's calls before adding their tool results.
+pub fn add_tool_calls(
+  builder: GroqRequestBuilder,
+  content: Option(String),
+  calls: List(ToolCall),
+) -> GroqRequestBuilder {
+  GroqRequestBuilder(
+    ..builder,
+    messages: list.append(builder.messages, [AssistantToolCalls(content, calls)]),
+  )
+}
+
+/// Appends one result linked to the original assistant call ID.
+pub fn add_tool_result(
+  builder: GroqRequestBuilder,
+  call_id: String,
+  content: String,
+) -> GroqRequestBuilder {
+  GroqRequestBuilder(
+    ..builder,
+    messages: list.append(builder.messages, [ToolResult(call_id, content)]),
+  )
+}
+
+/// Sets reasoning effort. Accepted values depend on the selected model.
+pub fn with_reasoning_effort(
+  builder: GroqRequestBuilder,
+  effort: String,
+) -> GroqRequestBuilder {
+  GroqRequestBuilder(..builder, reasoning_effort: Some(effort))
+}
+
+/// Requests JSON Schema output on a model that supports structured outputs.
+/// Strict schemas require all properties to be required and additionalProperties false.
+pub fn with_json_schema(
+  builder: GroqRequestBuilder,
+  name: String,
+  schema: Json,
+  strict: Bool,
+) -> GroqRequestBuilder {
+  GroqRequestBuilder(
+    ..builder,
+    response_format: None,
+    response_schema: Some(
+      json.object([
+        #("type", json.string("json_schema")),
+        #(
+          "json_schema",
+          json.object([
+            #("name", json.string(name)),
+            #("schema", schema),
+            #("strict", json.bool(strict)),
+          ]),
+        ),
+      ]),
+    ),
+  )
+}
+
 /// Number of completion choices to generate. Only `n = 1` is currently supported.
 pub fn with_n(builder: GroqRequestBuilder, n: Int) -> GroqRequestBuilder {
   GroqRequestBuilder(..builder, n: Some(n))
@@ -218,7 +323,7 @@ pub fn with_seed(builder: GroqRequestBuilder, seed: Int) -> GroqRequestBuilder {
   GroqRequestBuilder(..builder, seed: Some(seed))
 }
 
-/// Up to 4 sequences where the API stops generating tokens. The stop sequence
+/// Sets one sequence where the API stops generating tokens. The stop sequence
 /// itself is not included in the output.
 pub fn with_stop(
   builder: GroqRequestBuilder,
@@ -259,7 +364,36 @@ pub fn with_response_format(
   builder: GroqRequestBuilder,
   format: String,
 ) -> GroqRequestBuilder {
-  GroqRequestBuilder(..builder, response_format: Some(format))
+  GroqRequestBuilder(
+    ..builder,
+    response_format: Some(format),
+    response_schema: None,
+  )
+}
+
+fn message_to_json(message: Message) -> Json {
+  case message {
+    Message(role, content) ->
+      json.object([
+        #("role", json.string(role)),
+        #("content", json.string(content)),
+      ])
+    AssistantToolCalls(content, calls) ->
+      json.object([
+        #("role", json.string("assistant")),
+        #("content", case content {
+          Some(text) -> json.string(text)
+          None -> json.null()
+        }),
+        #("tool_calls", json.array(calls, tools.call_to_json)),
+      ])
+    ToolResult(call_id, content) ->
+      json.object([
+        #("role", json.string("tool")),
+        #("tool_call_id", json.string(call_id)),
+        #("content", json.string(content)),
+      ])
+  }
 }
 
 fn optional_field(
@@ -271,7 +405,7 @@ fn optional_field(
 }
 
 /// Builds the HTTP request ready to send with your chosen HTTP client.
-/// Only optional fields that have been explicitly set are included in the body.
+/// Includes configured optional fields, including defaults supplied by the builder.
 ///
 /// Example:
 /// ```gleam
@@ -304,13 +438,7 @@ pub fn build(builder: GroqRequestBuilder) -> Request(String) {
         #("content", json.string(builder.context)),
       ]),
     ]
-    msgs ->
-      list.map(msgs, fn(m) {
-        json.object([
-          #("role", json.string(m.role)),
-          #("content", json.string(m.content)),
-        ])
-      })
+    msgs -> list.map(msgs, fn(m) { message_to_json(m) })
   }
 
   let all_messages = list.append(system_msgs, conversation_msgs)
@@ -319,7 +447,7 @@ pub fn build(builder: GroqRequestBuilder) -> Request(String) {
     [
       optional_field("frequency_penalty", builder.frequency_penalty, json.float),
       optional_field("logprobs", builder.logprobs, json.bool),
-      optional_field("max_tokens", builder.max_tokens, json.int),
+      optional_field("max_completion_tokens", builder.max_tokens, json.int),
       optional_field("n", builder.n, json.int),
       optional_field(
         "parallel_tool_calls",
@@ -332,9 +460,19 @@ pub fn build(builder: GroqRequestBuilder) -> Request(String) {
       optional_field("stream", builder.stream, json.bool),
       optional_field("temperature", builder.temperature, json.float),
       optional_field("top_p", builder.top_p, json.float),
-      optional_field("response_format", builder.response_format, fn(fmt) {
-        json.object([#("type", json.string(fmt))])
-      }),
+      optional_field("reasoning_effort", builder.reasoning_effort, json.string),
+      optional_field("tool_choice", builder.tool_choice, tools.choice_to_json),
+      case builder.tools {
+        [] -> None
+        values -> Some(#("tools", json.array(values, tools.to_json)))
+      },
+      case builder.response_schema {
+        Some(schema) -> Some(#("response_format", schema))
+        None ->
+          optional_field("response_format", builder.response_format, fn(fmt) {
+            json.object([#("type", json.string(fmt))])
+          })
+      },
     ]
     |> list.filter_map(fn(x) { option.to_result(x, Nil) })
 
@@ -382,6 +520,7 @@ pub fn get_model(api_key: String, model_id: String) -> Request(String) {
   |> request.set_header("Content-Type", "application/json")
 }
 
+@target(erlang)
 /// Sends the request to the GroqCloud API using the hackney HTTP client and
 /// returns the raw response body.
 ///
