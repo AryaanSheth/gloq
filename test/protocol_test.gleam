@@ -64,7 +64,17 @@ pub fn chat_tool_choices_test() {
 }
 
 pub fn tool_conversation_round_trip_test() {
-  let assert Ok(completion) = response.decode(tool_completion)
+  let assert Ok(completion) =
+    response.decode(
+      "{
+  \"id\": \"chat_1\", \"model\": \"openai/gpt-oss-20b\",
+  \"choices\": [{\"index\": 0, \"finish_reason\": \"tool_calls\", \"message\": {
+    \"role\": \"assistant\", \"content\": null, \"tool_calls\": [{
+      \"id\": \"call_1\", \"type\": \"function\",
+      \"function\": {\"name\": \"weather\", \"arguments\": \"{}\"}}]}}],
+  \"usage\": {\"prompt_tokens\": 10, \"completion_tokens\": 5, \"total_tokens\": 15}
+}",
+    )
   response.content(completion) |> should.equal("")
   response.tool_calls(completion)
   |> should.equal([tools.ToolCall("call_1", "weather", "{}")])
@@ -139,15 +149,6 @@ pub fn response_format_last_setter_wins_test() {
     \"response_format\": {\"type\": \"json_object\"}}",
   )
 }
-
-const tool_completion = "{
-  \"id\": \"chat_1\", \"model\": \"openai/gpt-oss-20b\",
-  \"choices\": [{\"index\": 0, \"finish_reason\": \"tool_calls\", \"message\": {
-    \"role\": \"assistant\", \"content\": null, \"tool_calls\": [{
-      \"id\": \"call_1\", \"type\": \"function\",
-      \"function\": {\"name\": \"weather\", \"arguments\": \"{}\"}}]}}],
-  \"usage\": {\"prompt_tokens\": 10, \"completion_tokens\": 5, \"total_tokens\": 15}
-}"
 
 pub fn text_completion_compatibility_test() {
   let assert Ok(completion) =
